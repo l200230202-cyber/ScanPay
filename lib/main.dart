@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
-// IMPORT PAGES
 import 'pages/home_page.dart';
 import 'pages/scan_page.dart';
 import 'pages/stats_page.dart';
@@ -10,7 +9,6 @@ import 'pages/tips_page.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 🔥 FIX ERROR LOCALE
   await initializeDateFormatting('id_ID', null);
 
   runApp(const MyApp());
@@ -47,7 +45,6 @@ class _ScanPayAppState extends State<MyApp> {
       home: Scaffold(
         body: pages[currentIndex],
 
-        // 🔥 BOTTOM NAVIGATION
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: currentIndex,
           selectedItemColor: Colors.green,

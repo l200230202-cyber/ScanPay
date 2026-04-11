@@ -22,7 +22,10 @@ class _ScanPageState extends State<ScanPage> {
   Future<void> pickImage() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.camera);
     if (picked != null) {
-      setState(() { image = File(picked.path); isLoading = true; });
+      setState(() {
+        image = File(picked.path);
+        isLoading = true;
+      });
       await scanText();
     }
   }
@@ -31,58 +34,92 @@ class _ScanPageState extends State<ScanPage> {
     final inputImage = InputImage.fromFile(image!);
     final textRecognizer = TextRecognizer();
     final recognizedText = await textRecognizer.processImage(inputImage);
+
     analyzeReceipt(recognizedText.text.split('\n'));
-    setState(() { isScanned = true; isLoading = false; });
+
+    setState(() {
+      isScanned = true;
+      isLoading = false;
+    });
     textRecognizer.close();
   }
 
+  // 🧠 LOGIKA PERBAIKAN AKURASI (ANTI-NOISE)
   void analyzeReceipt(List<String> lines) {
     detectedItems.clear();
     double foundTotal = 0;
-    storeName = lines.isNotEmpty ? lines.first.trim() : "Toko";
+
+    // Mencari nama toko
+    storeName = "Toko";
+    for (var l in lines) {
+      if (l.length > 3 && !RegExp(r'\d').hasMatch(l)) {
+        storeName = l.trim();
+        break;
+      }
+    }
 
     for (var rawLine in lines) {
       String line = rawLine.toLowerCase().trim();
       if (line.isEmpty) continue;
 
-      if ((line.contains('total') || line.contains('netto') || line.contains('bayar')) &&
-          !line.contains('tunai') && !line.contains('cash') && !line.contains('kembali')) {
+      // Filter Total
+      if ((line.contains('total') || line.contains('jumlah') || line.contains('grand')) &&
+          !line.contains('item') && !line.contains('qty') && !line.contains('kembali')) {
+
         double val = extractSmartNumeric(line);
         if (val > 0) foundTotal = val;
       }
 
-      if (line.length > 3 && !line.contains('alamat') && !line.contains('telp') && !line.contains('tgl')) {
-        detectedItems.add(rawLine.trim());
+      // Filter Item
+      if (RegExp(r'[a-zA-Z]').hasMatch(line) && RegExp(r'\d').hasMatch(line)) {
+        if (!line.contains(':') &&
+            !line.contains('v.20') &&
+            !line.contains('telp') &&
+            !line.contains('www') &&
+            line.length > 5) {
+
+          String formatted = formatLineItem(rawLine);
+          if (formatted.isNotEmpty && formatted.contains(': Rp')) {
+            detectedItems.add(formatted);
+          }
+        }
       }
     }
+
     if (foundTotal == 0) foundTotal = getFallbackMax(lines);
-    totalAmount = foundTotal;
+    setState(() { totalAmount = foundTotal; });
+  }
+
+  String formatLineItem(String raw) {
+    final RegExp priceRegex = RegExp(r'(\d{3,})');
+    final matches = priceRegex.allMatches(raw).toList();
+
+    if (matches.isNotEmpty) {
+      String lastPrice = matches.last.group(0)!;
+      int pricePos = matches.last.start;
+
+      String name = raw.substring(0, pricePos).trim();
+
+      if (name.length < 3 || name.toLowerCase().contains('total')) return "";
+
+      return "$name : Rp $lastPrice";
+    }
+    return "";
   }
 
   double extractSmartNumeric(String text) {
-    final regex = RegExp(r'(\d+[.,]?\d*[.,]?\d*)');
-    final matches = regex.allMatches(text);
-    if (matches.isNotEmpty) {
-      List<double> candidates = [];
-      for (var m in matches) {
-        String numericOnly = m.group(0)!.replaceAll('.', '').replaceAll(',', '');
-        double val = double.tryParse(numericOnly) ?? 0;
-        if (val >= 100) candidates.add(val);
-      }
-      if (candidates.isNotEmpty) {
-        candidates.sort();
-        return candidates.last;
-      }
-    }
-    return 0;
+    String cleaned = text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (cleaned.isEmpty) return 0;
+    double val = double.tryParse(cleaned) ?? 0;
+    return val >= 500 ? val : 0;
   }
 
   double getFallbackMax(List<String> lines) {
     double max = 0;
     for (var line in lines) {
-      if (line.toLowerCase().contains('tunai')) continue;
+      if (line.toLowerCase().contains('tunai') || line.toLowerCase().contains('cash') || line.contains(':')) continue;
       double val = extractSmartNumeric(line);
-      if (val > max && val < 2000000) max = val;
+      if (val > max && val < 5000000) max = val;
     }
     return max;
   }
@@ -92,6 +129,7 @@ class _ScanPageState extends State<ScanPage> {
       amount: totalAmount,
       date: DateTime.now().toIso8601String(),
       store: storeName,
+      category: "Belanja",
       items: detectedItems.join("\n"),
     ));
     if (mounted) Navigator.pop(context, true);
@@ -103,10 +141,9 @@ class _ScanPageState extends State<ScanPage> {
       backgroundColor: const Color(0xFFF8F9FB),
       appBar: AppBar(
         title: const Text("Scan Struk", style: TextStyle(fontWeight: FontWeight.bold)),
-        centerTitle: true,
         backgroundColor: Colors.white,
-        elevation: 0,
         foregroundColor: Colors.black,
+        elevation: 0,
       ),
       body: isLoading
           ? const Center(child: CircularProgressIndicator(color: Colors.green))
@@ -127,33 +164,19 @@ class _ScanPageState extends State<ScanPage> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Container(
-            padding: const EdgeInsets.all(40),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 20)],
-            ),
-            child: const Icon(Icons.receipt_long_rounded, size: 80, color: Colors.green),
-          ),
-          const SizedBox(height: 24),
-          const Text("Belum Ada Struk", style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          const Text("Ambil foto struk belanja Anda untuk mencatat pengeluaran otomatis.",
-              textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
-          const SizedBox(height: 40),
+          const Icon(Icons.receipt_long_rounded, size: 80, color: Colors.green),
+          const SizedBox(height: 20),
+          const Text("Foto Struk Anda", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 10),
+          const Text("Pastikan struk terlihat jelas dan tidak terlipat.", textAlign: TextAlign.center),
+          const SizedBox(height: 30),
           SizedBox(
             width: double.infinity,
-            height: 55,
-            child: ElevatedButton.icon(
+            height: 50,
+            child: ElevatedButton(
               onPressed: pickImage,
-              icon: const Icon(Icons.camera_alt_rounded),
-              label: const Text("AMBIL FOTO", style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.2)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.black,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              ),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15))),
+              child: const Text("AMBIL FOTO", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             ),
           ),
         ],
@@ -165,59 +188,35 @@ class _ScanPageState extends State<ScanPage> {
     return Expanded(
       child: Column(
         children: [
-          // KARTU HASIL
           Container(
-            width: double.infinity,
             padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(24),
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10)],
-            ),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 10)]),
             child: Column(
               children: [
-                const Icon(Icons.check_circle, color: Colors.green, size: 40),
-                const SizedBox(height: 12),
-                Text(storeName, textAlign: TextAlign.center,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
+                Text(storeName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
                 const Divider(height: 30),
-
-                // DAFTAR ITEM (SCROLLABLE BOX)
+                const Align(alignment: Alignment.centerLeft, child: Text("Rincian Belanja:", style: TextStyle(color: Colors.grey, fontSize: 12))),
+                const SizedBox(height: 8),
                 Container(
                   height: 150,
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Color(0xFFF4F6F9),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                  decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(10)),
                   child: ListView.builder(
+                    padding: const EdgeInsets.all(10),
                     itemCount: detectedItems.length,
-                    itemBuilder: (context, i) => Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text("• ${detectedItems[i]}", style: const TextStyle(fontSize: 12, color: Colors.black87)),
-                    ),
+                    itemBuilder: (context, i) => Text(detectedItems[i], style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
                   ),
                 ),
-
                 const SizedBox(height: 20),
-
-                // TOTAL BOX
                 GestureDetector(
                   onTap: _showEditDialog,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
-                    decoration: BoxDecoration(
-                      color: Colors.green.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.green.withOpacity(0.3)),
-                    ),
+                    padding: const EdgeInsets.all(15),
+                    decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.green.shade200)),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text("TOTAL", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                        Text("Rp ${totalAmount.toStringAsFixed(0)} ✏️",
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: Colors.green)),
+                        Text("Rp ${totalAmount.toStringAsFixed(0)} ✏️", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20, color: Colors.green)),
                       ],
                     ),
                   ),
@@ -226,33 +225,11 @@ class _ScanPageState extends State<ScanPage> {
             ),
           ),
           const Spacer(),
-          // TOMBOL AKSI
           Row(
             children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => setState(() => isScanned = false),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  ),
-                  child: const Text("ULANGI", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black)),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: saveData,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    elevation: 0,
-                  ),
-                  child: const Text("SIMPAN", style: TextStyle(fontWeight: FontWeight.bold)),
-                ),
-              ),
+              Expanded(child: OutlinedButton(onPressed: () => setState(() => isScanned = false), child: const Text("ULANGI"))),
+              const SizedBox(width: 10),
+              Expanded(child: ElevatedButton(onPressed: saveData, style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text("SIMPAN DATA", style: TextStyle(color: Colors.white)))),
             ],
           ),
         ],
@@ -263,23 +240,11 @@ class _ScanPageState extends State<ScanPage> {
   void _showEditDialog() {
     TextEditingController con = TextEditingController(text: totalAmount.toStringAsFixed(0));
     showDialog(context: context, builder: (c) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: const Text("Koreksi Total"),
-      content: TextField(
-        controller: con,
-        keyboardType: TextInputType.number,
-        decoration: const InputDecoration(prefixText: "Rp ", border: OutlineInputBorder()),
-      ),
+      content: TextField(controller: con, keyboardType: TextInputType.number, decoration: const InputDecoration(prefixText: "Rp ")),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c), child: const Text("Batal")),
-        ElevatedButton(
-            onPressed: () {
-              setState(() => totalAmount = double.tryParse(con.text) ?? totalAmount);
-              Navigator.pop(c);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
-            child: const Text("Update")
-        ),
+        TextButton(onPressed: () { setState(() => totalAmount = double.tryParse(con.text) ?? totalAmount); Navigator.pop(c); }, child: const Text("Update")),
       ],
     ));
   }

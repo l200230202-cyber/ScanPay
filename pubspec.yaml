@@ -1,8 +1,6 @@
 name: scanpay
 description: Aplikasi pemindai struk & otomatis hitung pengeluaran (Full Version)
-
 publish_to: 'none'
-
 version: 1.0.0+1
 
 environment:
@@ -11,7 +9,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-
   cupertino_icons: ^1.0.8
 
   # 📷 Kamera & galeri
@@ -20,11 +17,10 @@ dependencies:
   # 🔍 OCR
   google_mlkit_text_recognition: ^0.11.0
 
-  # 💾 Database
+  # 💾 Database & Storage
   sqflite: ^2.3.2
-
-  # 📁 Path
   path: ^1.9.0
+  path_provider: ^2.1.2
 
   # 📅 Format tanggal
   intl: ^0.19.0
@@ -32,10 +28,13 @@ dependencies:
   # 📊 Grafik
   fl_chart: ^0.68.0
 
+  # 📄 PDF & Printing (Fitur Baru)
+  pdf: ^3.10.8
+  printing: ^5.11.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
-
   flutter_lints: ^6.0.0
 
 flutter:

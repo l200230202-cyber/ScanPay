@@ -142,7 +142,6 @@ class _StatsPageState extends State<StatsPage> {
 
             const SizedBox(height: 30),
 
-            // Info Tambahan
             if (spots.isNotEmpty)
               Container(
                 padding: const EdgeInsets.all(16),
