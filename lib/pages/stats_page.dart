@@ -25,7 +25,7 @@ class _StatsPageState extends State<StatsPage> {
 
     spots = [];
     double tempMax = 0;
-
+//mengonfersi ke f1spot
     for (int i = 0; i < chronologicalData.length; i++) {
       double amount = chronologicalData[i].amount;
       spots.add(FlSpot(i.toDouble(), amount));
@@ -33,7 +33,7 @@ class _StatsPageState extends State<StatsPage> {
       // Cari nilai tertinggi untuk mengatur batas atas grafik
       if (amount > tempMax) tempMax = amount;
     }
-
+//cari nilai maksimum
     if (mounted) {
       setState(() {
         maxAmount = tempMax;
@@ -43,6 +43,7 @@ class _StatsPageState extends State<StatsPage> {
 
   @override
   void initState() {
+    //update statistik
     super.initState();
     load();
   }

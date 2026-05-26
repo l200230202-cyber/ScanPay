@@ -1,70 +1,106 @@
-import 'package:sqflite/sqflite.dart';
+import 'dart:async';
 import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
 import '../models/expense.dart';
 
 class DBService {
-  static Future<Database> initDB() async {
-    final path = await getDatabasesPath();
-    // Gunakan nama database baru 'scanpay_final.db' agar struktur tabel terupdate otomatis
-    return openDatabase(
-      join(path, 'scanpay_final.db'),
-      onCreate: (db, version) {
-        return db.execute(
-          'CREATE TABLE expenses('
-              'id INTEGER PRIMARY KEY AUTOINCREMENT, '
-              'amount REAL, '
-              'date TEXT, '
-              'store TEXT, '
-              'category TEXT, '
-              'items TEXT' // Pastikan kolom items ada di sini
-              ')',
-        );
-      },
+  static Database? _database;
+
+  static Future<Database> get database async {
+    if (_database != null) return _database!;
+    _database = await _initDatabase();
+    return _database!;
+  }
+
+  static Future<Database> _initDatabase() async {
+    final dbPath = await getDatabasesPath();
+    final path = join(dbPath, 'scanpay_database.db');
+
+    return await openDatabase(
+      path,
       version: 1,
+      onCreate: _onCreate,
     );
   }
 
-  // 📥 CREATE: Simpan transaksi baru
-  static Future<void> insertExpense(Expense expense) async {
-    final db = await initDB();
-    await db.insert(
-      'expenses',
-      expense.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+  // DI SINI KITA BUAT DUA TABEL SEKALIGUS
+  static Future<void> _onCreate(Database db, int version) async {
+    // 1. Tabel Users untuk Fitur Login
+    await db.execute('''
+      CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE,
+        password TEXT
+      )
+    ''');
+
+    // 2. Tabel Expenses untuk Catatan Keuangan
+    await db.execute('''
+      CREATE TABLE expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        store TEXT,
+        amount REAL,
+        date TEXT,
+        category TEXT,
+        items TEXT
+      )
+    ''');
   }
 
-  // 📖 READ: Ambil semua data transaksi (Terbaru di atas)
+  // ───────────────────────────────────────────────────────────────────────────
+  // FITUR AUTENTIKASI (USER & LOGIN)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  // Fungsi Register: Membuat akun baru
+  static Future<int> registerUser(String username, String password) async {
+    final db = await database;
+    try {
+      return await db.insert('users', {
+        'username': username,
+        'password': password, // Untuk skala project ini, simpan plain text dulu aman
+      });
+    } catch (e) {
+      return -1; // Mengembalikan -1 jika username sudah ada (Unique constraint)
+    }
+  }
+
+  // Fungsi Login: Mencocokkan username dan password
+  static Future<bool> loginUser(String username, String password) async {
+    final db = await database;
+    final List<Map<String, dynamic>> res = await db.query(
+      'users',
+      where: 'username = ? AND password = ?',
+      whereArgs: [username, password],
+    );
+    return res.isNotEmpty; // Jika baris ditemukan, berarti login sukses (true)
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // FITUR EXPENSE (YANG SUDAH ADA SEBELUMNYA)
+  // ───────────────────────────────────────────────────────────────────────────
+  static Future<int> insertExpense(Expense expense) async {
+    final db = await database;
+    return await db.insert('expenses', expense.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   static Future<List<Expense>> getExpenses() async {
-    final db = await initDB();
+    final db = await database;
     final List<Map<String, dynamic>> maps = await db.query('expenses', orderBy: 'id DESC');
     return List.generate(maps.length, (i) => Expense.fromMap(maps[i]));
   }
 
-  // 📝 UPDATE: Ubah data transaksi yang sudah ada
   static Future<int> updateExpense(Expense expense) async {
-    final db = await initDB();
-    return await db.update(
-      'expenses',
-      expense.toMap(),
-      where: 'id = ?',
-      whereArgs: [expense.id],
-    );
+    final db = await database;
+    return await db.update('expenses', expense.toMap(), where: 'id = ?', whereArgs: [expense.id]);
   }
 
-  // 🗑️ DELETE: Hapus satu transaksi
   static Future<int> deleteExpense(int id) async {
-    final db = await initDB();
-    return await db.delete(
-      'expenses',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    final db = await database;
+    return await db.delete('expenses', where: 'id = ?', whereArgs: [id]);
   }
 
-  // 🧹 DELETE ALL: Kosongkan semua riwayat
-  static Future<void> deleteAll() async {
-    final db = await initDB();
-    await db.delete('expenses');
+  static Future<int> deleteAll() async {
+    final db = await database;
+    return await db.delete('expenses');
   }
 }
