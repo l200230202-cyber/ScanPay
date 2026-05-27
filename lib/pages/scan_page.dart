@@ -1,41 +1,36 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:intl/intl.dart';
 import '../models/expense.dart';
 import '../services/db_service.dart';
 
-// ─── DESIGN TOKENS (Sesuai dengan UI referensi Orange & Light Theme) ─────────
-const _bgLight    = Color(0xFFFFF5F1); // Krem/Peach sangat muda khas referensi
-const _bgCard     = Colors.white;      // Kartu & kontainer putih bersih
-const _bgItem     = Color(0xFFF9FAFB); // Abu-abu sangat muda untuk item list
-const _borderCol  = Color(0xFFF0F0F2); // Batas tipis lembut
-const _accent     = Color(0xFFFF451A); // Oranye terang menyala khas referensi
-const _textPri    = Color(0xFF1A1A1C); // Teks utama gelap/hitam
-const _textSec    = Color(0xFF7D7E84); // Teks sekunder abu-abu
-const _textMuted  = Color(0xFFC1C2C7); // Teks pudar
+// ─── DESIGN TOKENS (Tema Orange & Light) ─────────────────────────────────────
+const _bgLight    = Color(0xFFFFF5F1); 
+const _bgCard     = Colors.white;      
+const _borderCol  = Color(0xFFF0F0F2); 
+const _accent     = Color(0xFFFF451A); 
+const _textPri    = Color(0xFF1A1A1C); 
+const _textSec    = Color(0xFF7D7E84); 
+const _textMuted  = Color(0xFFC1C2C7); 
 
-// ─── Data Models ─────────────────────────────────────────────────────────────
 class ReceiptItem {
-  final String name;
-  final double price;
+  String name;
+  double price;
   ReceiptItem(this.name, this.price);
 }
 
 class ScanResult {
   final String storeName;
+  final double totalAmount;
   final List<ReceiptItem> items;
-  final double total;
-  final double confidence; // 0.0 – 1.0
-  ScanResult({
-    required this.storeName,
-    required this.items,
-    required this.total,
-    required this.confidence,
-  });
+  final double confidence;
+  ScanResult({required this.storeName, required this.totalAmount, required this.items, required this.confidence});
 }
 
-// ─── Scan Page ───────────────────────────────────────────────────────────────
+// ─── MAIN SCAN PAGE WIDGET ───────────────────────────────────────────────────
 class ScanPage extends StatefulWidget {
   const ScanPage({super.key});
 
@@ -44,88 +39,363 @@ class ScanPage extends StatefulWidget {
 }
 
 class _ScanPageState extends State<ScanPage> {
-  final _picker = ImagePicker();
-  File? _image;
+  final ImagePicker _picker = ImagePicker();
   bool _isLoading = false;
-  ScanResult? _result;
+  File? _imageFile;
 
-  // Controllers untuk form review data hasil scan
-  final _storeCtrl = TextEditingController();
-  final _totalCtrl = TextEditingController();
+  // Controller Utama untuk Form
+  final _storeController = TextEditingController();
   String _selectedCategory = 'Makanan';
+  DateTime _selectedDate = DateTime.now();
+
+  // List Dinamis Penampung Item Barang & Harga
+  List<ReceiptItem> _dynamicItems = [];
 
   final List<String> _categories = ['Makanan', 'Transport', 'Belanja', 'Kesehatan', 'Lainnya'];
 
   @override
   void dispose() {
-    _storeCtrl.dispose();
-    _totalCtrl.dispose();
+    _storeController.dispose();
     super.dispose();
   }
 
-  Future<void> _pickImage(ImageSource source) async {
+  // Fungsi Hitung Otomatis Total Harga dari Semua Item
+  double _calculateTotalAmount() {
+    return _dynamicItems.fold(0, (sum, item) => sum + item.price);
+  }
+
+  // Fungsi Tampilkan Kalender
+  Future<void> _pickDate(BuildContext context, StateSetter modalState) async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: _accent,
+              onPrimary: Colors.white,
+              onSurface: _textPri,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+    if (picked != null && picked != _selectedDate) {
+      modalState(() {
+        _selectedDate = picked;
+      });
+    }
+  }
+
+  // Proses Pindai Gambar Menggunakan AI ML Kit
+  Future<void> _processImage(ImageSource source) async {
     try {
-      final picked = await _picker.pickImage(source: source, imageQuality: 85);
-      if (picked == null) return;
+      final XFile? pickedFile = await _picker.pickImage(source: source, imageQuality: 85);
+      if (pickedFile == null) return;
 
       setState(() {
-        _image = File(picked.path);
         _isLoading = true;
-        _result = null;
+        _imageFile = File(pickedFile.path);
       });
 
-      final scanRes = await _processReceipt(_image!);
+      final inputImage = InputImage.fromFilePath(pickedFile.path);
+      final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
+      final RecognizedText recognizedText = await textRecognizer.processImage(inputImage);
+      await textRecognizer.close();
+
+      final parsedResult = ReceiptParser.parse(recognizedText.text);
 
       setState(() {
-        _result = scanRes;
-        _storeCtrl.text = scanRes.storeName;
-        _totalCtrl.text = scanRes.total.toStringAsFixed(0);
+        _storeController.text = parsedResult.storeName;
+        _dynamicItems = parsedResult.items.isNotEmpty 
+            ? parsedResult.items 
+            : [ReceiptItem("Total Scan Otomatis", parsedResult.totalAmount)];
+        _selectedDate = DateTime.now();
         _isLoading = false;
       });
+
+      if (mounted) _showSaveBottomSheet();
+
     } catch (e) {
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal memproses gambar: $e'), backgroundColor: Colors.redAccent),
+        SnackBar(content: Text('Gagal memproses struk: $e'), backgroundColor: Colors.redAccent),
       );
     }
   }
 
-  Future<void> _saveExpense() async {
-    if (_storeCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nama toko tidak boleh kosong'), backgroundColor: Colors.orange),
-      );
-      return;
-    }
-    final amt = double.tryParse(_totalCtrl.text) ?? 0.0;
-    if (amt <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Total nominal harus valid'), backgroundColor: Colors.orange),
-      );
-      return;
-    }
+  // Buka Form Kosongan untuk Input Manual
+  void _openManualInput() {
+    setState(() {
+      _imageFile = null;
+      _storeController.clear();
+      _selectedCategory = 'Makanan';
+      _selectedDate = DateTime.now();
+      // Berikan 1 baris input barang kosong di awal agar tidak bingung
+      _dynamicItems = [ReceiptItem("", 0)]; 
+    });
+    _showSaveBottomSheet();
+  }
 
-    // Susun string rincian item belanjaan
-    String itemsBuffer = '';
-    if (_result != null && _result!.items.isNotEmpty) {
-      itemsBuffer = _result!.items.map((i) => '• ${i.name} : Rp ${i.price.toStringAsFixed(0)}').join('\n'); //
-    }
+  // Tampilan Utama Form Modal BottomSheet
+  void _showSaveBottomSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setModalState) {
+            final double currentTotal = _calculateTotalAmount();
 
-    final exp = Expense(
-      store: _storeCtrl.text.trim(),
-      amount: amt,
-      date: DateTime.now().toIso8601String(),
-      category: _selectedCategory,
-      items: itemsBuffer.isNotEmpty ? itemsBuffer : 'Struk dipindai secara instan.',
+            return Padding(
+              padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.85, // Batasi tinggi max 85% layar
+                ),
+                decoration: const BoxDecoration(
+                  color: _bgCard,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40, height: 4,
+                        decoration: BoxDecoration(color: _borderCol, borderRadius: BorderRadius.circular(2)),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          _imageFile == null ? 'Input Pengeluaran Manual' : 'Konfirmasi Hasil Scan',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: _textPri),
+                        ),
+                        // Indikator Total Real-time melayang di atas kanan form
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(color: _accent.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+                          child: Text(
+                            "Total: Rp ${NumberFormat('#,###', 'id_ID').format(currentTotal)}",
+                            style: const TextStyle(color: _accent, fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        )
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    
+                    // Input Toko
+                    _buildTextField(controller: _storeController, label: 'Nama Toko / Tempat', icon: Icons.storefront_outlined),
+                    const SizedBox(height: 12),
+                    
+                    // Input Tanggal
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                      decoration: BoxDecoration(color: _bgLight, borderRadius: BorderRadius.circular(10)),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.calendar_today_rounded, size: 14, color: _textSec),
+                              const SizedBox(width: 8),
+                              Text(
+                                DateFormat('dd MMMM yyyy').format(_selectedDate),
+                                style: const TextStyle(color: _textPri, fontSize: 12, fontWeight: FontWeight.w700),
+                              ),
+                            ],
+                          ),
+                          TextButton(
+                            onPressed: () => _pickDate(context, setModalState),
+                            child: const Text('Ubah Tanggal', style: TextStyle(color: _accent, fontWeight: FontWeight.w800, fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // AREA DINAMIS INPUT BARANG & HARGA (Bisa di-scroll kalau banyak)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Daftar Barang & Harga', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: _textPri)),
+                        TextButton.icon(
+                          onPressed: () {
+                            setModalState(() {
+                              _dynamicItems.add(ReceiptItem("", 0));
+                            });
+                          },
+                          icon: const Icon(Icons.add_circle_outline_rounded, size: 16, color: _accent),
+                          label: const Text('Tambah Barang', style: TextStyle(color: _accent, fontWeight: FontWeight.w800, fontSize: 12)),
+                        )
+                      ],
+                    ),
+                    
+                    Expanded(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: _dynamicItems.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          return Row(
+                            children: [
+                              // Input Nama Barang
+                              Expanded(
+                                flex: 3,
+                                child: TextFormField(
+                                  initialValue: _dynamicItems[index].name,
+                                  style: const TextStyle(color: _textPri, fontSize: 12, fontWeight: FontWeight.w600),
+                                  decoration: InputDecoration(
+                                    hintText: 'Nama Barang (Contoh: Seblak)',
+                                    hintStyle: const TextStyle(color: _textMuted, fontSize: 11),
+                                    filled: true,
+                                    fillColor: _bgLight,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                                  ),
+                                  onChanged: (val) => _dynamicItems[index].name = val,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              // Input Harga Barang
+                              Expanded(
+                                flex: 2,
+                                child: TextFormField(
+                                  initialValue: _dynamicItems[index].price == 0 ? "" : _dynamicItems[index].price.toStringAsFixed(0),
+                                  keyboardType: TextInputType.number,
+                                  style: const TextStyle(color: _textPri, fontSize: 12, fontWeight: FontWeight.w700),
+                                  decoration: InputDecoration(
+                                    hintText: 'Harga (Rp)',
+                                    hintStyle: const TextStyle(color: _textMuted, fontSize: 11),
+                                    filled: true,
+                                    fillColor: _bgLight,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                                  ),
+                                  onChanged: (val) {
+                                    setModalState(() {
+                                      _dynamicItems[index].price = double.tryParse(val) ?? 0;
+                                    });
+                                  },
+                                ),
+                              ),
+                              // Tombol Hapus Baris Barang
+                              if (_dynamicItems.length > 1)
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent, size: 18),
+                                  onPressed: () {
+                                    setModalState(() {
+                                      _dynamicItems.removeAt(index);
+                                    });
+                                  },
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Kategori Dropdown
+                    const Text('Kategori', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _textSec)),
+                    const SizedBox(height: 4),
+                    DropdownButtonFormField<String>(
+                      value: _selectedCategory,
+                      dropdownColor: _bgCard,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: _bgLight,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                      ),
+                      style: const TextStyle(color: _textPri, fontWeight: FontWeight.w700, fontSize: 13),
+                      items: _categories.map((cat) => DropdownMenuItem(value: cat, child: Text(cat))).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setModalState(() => _selectedCategory = val);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Tombol Simpan Final
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          if (_storeController.text.trim().isEmpty || currentTotal <= 0) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Nama toko dan rincian harga barang harus valid!'), backgroundColor: Colors.orange),
+                            );
+                            return;
+                          }
+
+                          // Susun teks rincian barang terformat untuk disimpan ke field 'items' di DB
+                          final String formattedItems = _dynamicItems
+                              .where((item) => item.name.trim().isNotEmpty)
+                              .map((item) => "${item.name}\nRp ${NumberFormat('#,###', 'id_ID').format(item.price)}")
+                              .join("\n\n");
+
+                          final data = Expense(
+                            store: _storeController.text.trim(),
+                            amount: currentTotal,
+                            date: _selectedDate.toIso8601String(),
+                            category: _selectedCategory,
+                            items: formattedItems.isEmpty ? "Rincian manual tanpa nama" : formattedItems,
+                          );
+
+                          await DBService.insertExpense(data);
+                          HapticFeedback.heavyImpact();
+
+                          if (context.mounted) {
+                            Navigator.pop(context); // Tutup BottomSheet
+                            Navigator.pop(context); // Kembali ke Dashboard
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _accent,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          elevation: 0,
+                        ),
+                        child: const Text('Simpan Pengeluaran', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
+  }
 
-    await DBService.insertExpense(exp);
-    if (!mounted) return;
-    
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Transaksi berhasil disimpan!'), backgroundColor: Colors.green),
+  Widget _buildTextField({required TextEditingController controller, required String label, required IconData icon}) {
+    return TextField(
+      controller: controller,
+      style: const TextStyle(color: _textPri, fontSize: 13, fontWeight: FontWeight.w600),
+      decoration: InputDecoration(
+        labelText: label,
+        labelStyle: const TextStyle(color: _textSec, fontSize: 12, fontWeight: FontWeight.w500),
+        prefixIcon: Icon(icon, color: _textSec, size: 16),
+        filled: true,
+        fillColor: _bgLight,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: _accent, width: 1.5)),
+      ),
     );
-    Navigator.pop(context);
   }
 
   @override
@@ -136,363 +406,61 @@ class _ScanPageState extends State<ScanPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: _textPri, size: 20),
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: _textPri, size: 18),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text(
-          'Pindai Struk',
-          style: TextStyle(color: _textPri, fontWeight: FontWeight.w800, fontSize: 16),
-        ),
-        centerTitle: true,
+        title: const Text('Pindai / Catat Struk', style: TextStyle(color: _textPri, fontWeight: FontWeight.w900, fontSize: 16)),
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(valueColor: AlwaysStoppedAnimation<Color>(_accent)))
-          : SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          ? const Center(child: CircularProgressIndicator(color: _accent))
+          : Padding(
+              padding: const EdgeInsets.all(20),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _buildSourceSelectors(),
-                  const SizedBox(height: 20),
-                  if (_image != null) _buildImagePreview(),
-                  if (_result != null) ...[
-                    const SizedBox(height: 24),
-                    _buildResultFormCard(),
-                  ],
-                  const SizedBox(height: 100),
+                  const Icon(Icons.document_scanner_outlined, size: 64, color: _accent),
+                  const SizedBox(height: 12),
+                  const Text('Pilih Metode Input', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: _textPri)),
+                  const SizedBox(height: 6),
+                  const Text('Kamu bisa scan struk belanjaan otomatis menggunakan AI atau input mandiri secara manual.',
+                      textAlign: TextAlign.center, style: TextStyle(color: _textSec, fontSize: 12, height: 1.4)),
+                  const SizedBox(height: 32),
+                  
+                  _SourceButton(icon: Icons.camera_alt_outlined, label: 'Ambil Foto Struk', onTap: () => _processImage(ImageSource.camera)),
+                  const SizedBox(height: 10),
+                  _SourceButton(icon: Icons.photo_library_outlined, label: 'Pilih dari Galeri', onTap: () => _processImage(ImageSource.gallery)),
+                  
+                  const SizedBox(height: 16),
+                  Row(children: [
+                    Expanded(child: Container(height: 1, color: _borderCol)),
+                    const Padding(padding: EdgeInsets.symmetric(horizontal: 10), child: Text('atau', style: TextStyle(color: _textMuted, fontSize: 12))),
+                    Expanded(child: Container(height: 1, color: _borderCol)),
+                  ]),
+                  const SizedBox(height: 16),
+
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: OutlinedButton.styleFrom(
+                      foregroundColor: _accent,
+                      side: const BorderSide(color: _accent, width: 1.5),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ).childHandler(
+                      onPressed: _openManualInput,
+                      child: const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.edit_note_rounded, size: 20),
+                          SizedBox(width: 8),
+                          Text('Input Manual Sendiri', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
     );
-  }
-
-  Widget _buildSourceSelectors() {
-    return Row(
-      children: [
-        Expanded(
-          child: _SourceButton(
-            icon: Icons.camera_alt_rounded,
-            label: 'Ambil Kamera',
-            onTap: () => _pickImage(ImageSource.camera),
-          ),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: _SourceButton(
-            icon: Icons.photo_library_rounded,
-            label: 'Dari Galeri',
-            onTap: () => _pickImage(ImageSource.gallery),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildImagePreview() {
-    return Container(
-      height: 180,
-      decoration: BoxDecoration(
-        color: _bgCard,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: _borderCol),
-        boxShadow: [
-          BoxShadow(color: _accent.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4)),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Image.file(_image!, fit: BoxFit.cover),
-          // PERBAIKAN: Properti gradient sudah dipindahkan dengan benar ke dalam BoxDecoration
-          Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Colors.black.withOpacity(0.4), Colors.transparent],
-                begin: Alignment.bottomCenter,
-                end: Alignment.topCenter,
-              ),
-            ),
-          ),
-          const Positioned(
-            bottom: 12, left: 16,
-            child: Row(
-              children: [
-                Icon(Icons.check_circle_outline_rounded, color: Colors.white, size: 16),
-                SizedBox(width: 6),
-                Text('Gambar Berhasil Dimuat', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
-              ],
-            ),
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildResultFormCard() {
-    final pct = ((_result?.confidence ?? 0.0) * 100).toStringAsFixed(0);
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: _bgCard,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: _borderCol),
-        boxShadow: [
-          BoxShadow(color: _accent.withOpacity(0.04), blurRadius: 20, offset: const Offset(0, 8)),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('HASIL ANALISIS STRUK',
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 1.0, color: _textSec)),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(color: _accent.withOpacity(0.1), borderRadius: BorderRadius.circular(6)),
-                child: Text('Akurasi $pct%', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: _accent)),
-              )
-            ],
-          ),
-          const SizedBox(height: 18),
-          _buildField(controller: _storeCtrl, label: 'Nama Toko / Merchant', icon: Icons.storefront_outlined),
-          const SizedBox(height: 14),
-          _buildField(controller: _totalCtrl, label: 'Total Pembayaran (Nominal)', icon: Icons.payments_outlined, isNumber: true),
-          const SizedBox(height: 18),
-          const Text('Pilih Kategori Pengeluaran', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _textSec)),
-          const SizedBox(height: 8),
-          _buildCategoryDropdown(),
-          const SizedBox(height: 20),
-          if (_result!.items.isNotEmpty) ...[
-            const Divider(color: _borderCol, height: 1),
-            const SizedBox(height: 16),
-            const Text('Item Belanja Terdeteksi', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _textSec)),
-            const SizedBox(height: 10),
-            ..._result!.items.map((i) => _buildItemRow(i)),
-            const SizedBox(height: 10),
-          ],
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton(
-              onPressed: _saveExpense,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _accent,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                elevation: 0,
-              ),
-              child: const Text('Simpan ke Riwayat', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
-            ),
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildField({
-    required TextEditingController controller,
-    required String label,
-    required IconData icon,
-    bool isNumber = false,
-  }) {
-    return TextField(
-      controller: controller,
-      keyboardType: isNumber ? TextInputType.number : TextInputType.text,
-      style: const TextStyle(color: _textPri, fontSize: 14, fontWeight: FontWeight.w600),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(color: _textSec, fontSize: 12, fontWeight: FontWeight.w500),
-        prefixIcon: Icon(icon, color: _textSec, size: 18),
-        filled: true,
-        fillColor: _bgLight,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: _accent, width: 1.5),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCategoryDropdown() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-      decoration: BoxDecoration(
-        color: _bgLight,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: _selectedCategory,
-          isExpanded: true,
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: _textSec),
-          dropdownColor: _bgCard,
-          items: _categories.map((String val) {
-            return DropdownMenuItem<String>(
-              value: val,
-              child: Text(val, style: const TextStyle(color: _textPri, fontSize: 13, fontWeight: FontWeight.w600)),
-            );
-          }).toList(),
-          onChanged: (newVal) {
-            if (newVal != null) setState(() => _selectedCategory = newVal);
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildItemRow(ReceiptItem item) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(color: _bgItem, borderRadius: BorderRadius.circular(10)),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Expanded(
-            child: Text(item.name,
-                maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: _textPri, fontSize: 12, fontWeight: FontWeight.w600)),
-          ),
-          const SizedBox(width: 10),
-          Text('Rp ${item.price.toStringAsFixed(0)}',
-              style: const TextStyle(color: _accent, fontSize: 12, fontWeight: FontWeight.w700)),
-        ],
-      ),
-    );
-  }
-
-  // ─── ALGORITMA PARSING STRUK (TETAP UTUH & TIDAK DIUBAH) ────────────────────
-  Future<ScanResult> _processReceipt(File imgFile) async {
-    final inputImage = InputImage.fromFile(imgFile);
-    final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
-    final RecognizedText recognizedText = await textRecognizer.processImage(inputImage);
-    await textRecognizer.close();
-
-    String storeName = "Outlet Tidak Diketahui";
-    List<ReceiptItem> items = [];
-    double calculatedTotal = 0.0;
-    double maxNumericFound = 0.0;
-
-    List<String> lines = [];
-    for (TextBlock block in recognizedText.blocks) {
-      for (TextLine line in block.lines) {
-        lines.add(line.text);
-      }
-    }
-
-    if (lines.isNotEmpty) {
-      for (int i = 0; i < lines.length && i < 4; i++) {
-        final txt = lines[i].trim();
-        if (txt.length > 3 &&
-            !txt.toLowerCase().contains('tgl') &&
-            !txt.toLowerCase().contains('202') &&
-            !txt.contains('/') &&
-            !txt.contains(':')) {
-          storeName = txt;
-          break;
-        }
-      }
-    }
-
-    maxNumericFound = _fallbackMaxNumeric(lines);
-
-    final lineItemReg = RegExp(r'(.*?)\s+(\d[\d.,]*\d|\d)$');
-
-    for (final line in lines) {
-      final clean = line.trim();
-      final lower = clean.toLowerCase();
-
-      if (lower.contains('total') ||
-          lower.contains('grand') ||
-          lower.contains('jumlah') ||
-          lower.contains('subtotal') ||
-          lower.contains('bayar') ||
-          lower.contains('cash') ||
-          lower.contains('tunai') ||
-          lower.contains('kembali') ||
-          lower.contains('pajak') ||
-          lower.contains('tax') ||
-          lower.contains('items')) {
-        
-        if (lower.startsWith('total') || lower.startsWith('grand total') || lower.startsWith('jumlah h')) {
-          final nums = _extractAllNumbers(clean);
-          if (nums.isNotEmpty) {
-            final possibleTotal = nums.last;
-            if (possibleTotal > calculatedTotal && possibleTotal <= maxNumericFound) {
-              calculatedTotal = possibleTotal;
-            }
-          }
-        }
-        continue;
-      }
-
-      final match = lineItemReg.firstMatch(clean);
-      if (match != null) {
-        final namePart = match.group(1)!.trim();
-        final priceStr = match.group(2)!;
-
-        final normPrice = priceStr.replaceAll(RegExp(r'[.,](?=\\d{3})'), '').replaceAll(',', '.');
-        final priceVal = double.tryParse(normPrice);
-
-        if (priceVal != null && priceVal > 100 && priceVal < maxNumericFound && namePart.length > 2) {
-          items.add(ReceiptItem(namePart, priceVal)); //
-        }
-      }
-    }
-
-    if (calculatedTotal == 0) {
-      calculatedTotal = maxNumericFound;
-    }
-
-    double conf = _calcConfidence(items, calculatedTotal);
-
-    return ScanResult(
-      storeName: storeName,
-      items: items,
-      total: calculatedTotal,
-      confidence: conf,
-    );
-  }
-
-  static List<double> _extractAllNumbers(String text) {
-    List<double> result = [];
-    final matches = RegExp(r'\d[\d.,]*\d|\d').allMatches(text);
-    for (final m in matches) {
-      final raw = m.group(0)!;
-      final norm = raw.replaceAll(RegExp(r'[.,](?=\d{3})'), '').replaceAll(',', '.');
-      final val = double.tryParse(norm);
-      if (val != null && val >= 1) result.add(val);
-    }
-    return result;
-  }
-
-  static double _fallbackMaxNumeric(List<String> lines) {
-    double max = 0;
-    for (final line in lines) {
-      final lower = line.toLowerCase();
-      if (lower.contains('tunai') || lower.contains('cash') || lower.contains('kembali')) continue;
-      final nums = _extractAllNumbers(line);
-      for (final v in nums) {
-        if (v > max && v < 5000000) max = v;
-      }
-    }
-    return max;
-  }
-
-  static double _calcConfidence(List<ReceiptItem> items, double total) {
-    if (total == 0) return 0.2;
-    if (items.isEmpty) return 0.4;
-    final sumItems = items.fold(0.0, (s, i) => s + i.price);
-    if ((sumItems - total).abs() < 1000) return 0.95;
-    if (sumItems <= total && sumItems > 0) return 0.80;
-    return 0.65;
   }
 }
 
@@ -508,25 +476,80 @@ class _SourceButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: _bgCard,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(14),
       child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          HapticFeedback.lightImpact();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(14),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: _borderCol),
-          ),
-          child: Column(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: _borderCol)),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, color: _accent, size: 24),
-              const SizedBox(height: 8),
-              Text(label, style: const TextStyle(color: _textPri, fontSize: 12, fontWeight: FontWeight.w700)),
+              Icon(icon, color: _accent, size: 18),
+              const SizedBox(width: 10),
+              Text(label, style: const TextStyle(color: _textPri, fontWeight: FontWeight.w800, fontSize: 13)),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+extension on ButtonStyle {
+  Widget childHandler({required VoidCallback onPressed, required Widget child}) {
+    return OutlinedButton(style: this, onPressed: onPressed, child: child);
+  }
+}
+
+// ─── AI RECEIPT PARSER ENGINE (RegEx) ────────────────────────────────────────
+class ReceiptParser {
+  static ScanResult parse(String rawText) {
+    final lines = rawText.split('\n');
+    String storeName = "Outlet / Toko";
+    if (lines.isNotEmpty && lines.first.trim().length > 2) {
+      storeName = lines.first.trim();
+    }
+
+    double totalAmount = 0;
+    List<ReceiptItem> parsedItems = [];
+
+    final RegExp priceRegex = RegExp(r'(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+)', caseSensitive: false);
+    final RegExp totalKeywords = RegExp(r'(total|grand\s*total|jumlah|netto|amount|payable)', caseSensitive: false);
+
+    for (var line in lines) {
+      if (totalKeywords.hasMatch(line)) {
+        final matches = priceRegex.allMatches(line);
+        if (matches.isNotEmpty) {
+          final cleanPrice = matches.last.group(1)!.replaceAll('.', '').replaceAll(',', '');
+          final val = double.tryParse(cleanPrice) ?? 0;
+          if (val > totalAmount) totalAmount = val;
+        }
+      }
+    }
+
+    if (totalAmount == 0) {
+      double maxPrice = 0;
+      for (var line in lines) {
+        final matches = priceRegex.allMatches(line);
+        if (matches.isNotEmpty) {
+          final cleanPrice = matches.first.group(1)!.replaceAll('.', '').replaceAll(',', '');
+          final val = double.tryParse(cleanPrice) ?? 0;
+          if (val > maxPrice) maxPrice = val;
+        }
+      }
+      totalAmount = maxPrice;
+    }
+
+    return ScanResult(
+      storeName: storeName,
+      totalAmount: totalAmount,
+      items: parsedItems,
+      confidence: totalAmount > 0 ? 0.85 : 0.40,
     );
   }
 }
